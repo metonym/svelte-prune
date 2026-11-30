@@ -421,10 +421,11 @@ export function libraryStylePruner(input: {
   // sources name stay: a script may read or set them.
   const app: SourceReads = { words: new Set(), propertyPrefixes: [] };
   for (const { code } of input.files) readsIn(code, app);
+  const loadable = input.loadable ?? (() => true);
   const external = externalReads(
     app,
-    librarySourceReads(spec, projectRoot),
-    input.loadable,
+    librarySourceReads(spec, projectRoot, loadable),
+    loadable,
   );
   // What the app's files name stays, since the app may apply it: a class
   // it writes itself, or passes to a component, and every class starting
@@ -521,11 +522,14 @@ function definedInFile(file: string, check: number): Defined {
 
 /** What a library's sources read, by module key (`utils/x.js`). */
 type LibraryReads = {
+  // The modules read so far, not every one `srcDir` holds.
   keys: string[];
   /** Each word's modules, as indexes into `keys`. */
   wordModules: Map<string, number[]>;
   prefixes: Array<{ prefix: string; module: number }>;
 };
+
+type SourceFile = { mtimeMs: number; reads: SourceReads };
 
 const SOURCE = /\.(?:svelte|[cm]?[jt]s)$/;
 
@@ -533,60 +537,124 @@ const sourceReadsCache = new Map<
   string,
   {
     checked: number;
-    files: Map<string, { mtimeMs: number; reads: SourceReads }>;
+    src: string;
+    // The sources no call has statted in the `checked` check.
+    unchecked: string[];
+    files: Map<string, SourceFile>;
     reads: LibraryReads;
   }
 >();
 
-// Indexed by word, so a pruner never merges the words of every module
-// that can load. Each file is read only once per mtime, and the
-// directory listed and statted once per `libraryCheck`.
+// Only the files `loadable` accepts are read: a one-page build loads a
+// tenth of a library's sources. The directory is listed once per
+// `libraryCheck`, each file statted once per check and read once per
+// mtime, so a later call reads only what its `loadable` adds. Indexed
+// by word, so a pruner never merges the words of every module that
+// can load.
 function librarySourceReads(
   spec: LibrarySpec,
   projectRoot: string,
+  loadable: (key: string) => boolean,
 ): LibraryReads {
   const cacheKey = `${spec.name}\0${spec.srcDir}\0${projectRoot}`;
   const check = libraryCheck();
-  const cached = sourceReadsCache.get(cacheKey);
-  if (cached?.checked === check) return cached.reads;
-  const src = path.join(requirePackageDir(spec.name, projectRoot), spec.srcDir);
-  const keys = readdirSync(src, { recursive: true, encoding: "utf8" })
-    .filter((file) => SOURCE.test(file) && !file.includes("node_modules"))
-    .map((file) => file.split(path.sep).join("/"));
-  const files = new Map<string, { mtimeMs: number; reads: SourceReads }>();
-  let changed = cached?.files.size !== keys.length;
-  for (const key of keys) {
-    const file = path.join(src, key);
-    const { mtimeMs } = statSync(file);
-    const known = cached?.files.get(key);
-    if (known?.mtimeMs === mtimeMs) {
-      files.set(key, known);
+  let library = sourceReadsCache.get(cacheKey);
+  let stale = false;
+  if (library?.checked !== check) {
+    const src = path.join(
+      requirePackageDir(spec.name, projectRoot),
+      spec.srcDir,
+    );
+    const unchecked = listSources(src);
+    if (library) {
+      const listed = new Set(unchecked);
+      for (const key of library.files.keys()) {
+        if (listed.has(key)) continue;
+        library.files.delete(key);
+        stale = true;
+      }
+      library.checked = check;
+      library.src = src;
+      library.unchecked = unchecked;
+    } else {
+      library = {
+        checked: check,
+        src,
+        unchecked,
+        files: new Map(),
+        reads: indexed([]),
+      };
+      sourceReadsCache.set(cacheKey, library);
+    }
+  }
+  const { files, reads } = library;
+  const unchecked: string[] = [];
+  for (const key of library.unchecked) {
+    if (!loadable(key)) {
+      unchecked.push(key);
       continue;
     }
-    changed = true;
-    const reads: SourceReads = { words: new Set(), propertyPrefixes: [] };
-    readsIn(readFileSync(file, "utf8"), reads);
-    files.set(key, { mtimeMs, reads });
+    const file = path.join(library.src, key);
+    const { mtimeMs } = statSync(file);
+    const known = files.get(key);
+    if (known?.mtimeMs === mtimeMs) continue;
+    const own: SourceReads = { words: new Set(), propertyPrefixes: [] };
+    readsIn(readFileSync(file, "utf8"), own);
+    files.set(key, { mtimeMs, reads: own });
+    // An edited file's old words are in the index; only a new one appends.
+    if (known) stale = true;
+    else if (!stale) addReads(reads, key, own);
   }
-  if (cached && !changed) {
-    cached.checked = check;
-    return cached.reads;
-  }
-  const reads: LibraryReads = { keys, wordModules: new Map(), prefixes: [] };
-  for (const [module, key] of keys.entries()) {
-    const own = files.get(key)?.reads;
-    if (!own) continue;
-    for (const word of own.words) {
-      const modules = reads.wordModules.get(word);
-      if (modules) modules.push(module);
-      else reads.wordModules.set(word, [module]);
+  library.unchecked = unchecked;
+  if (stale) library.reads = indexed([...files]);
+  return library.reads;
+}
+
+// Lists with file types, so a directory named like a source (`x.js`) is
+// never read. A symlink counts when it leads to a file.
+function listSources(src: string): string[] {
+  const keys: string[] = [];
+  for (const entry of readdirSync(src, {
+    recursive: true,
+    withFileTypes: true,
+  })) {
+    if (!SOURCE.test(entry.name)) continue;
+    const file = path.join(entry.parentPath, entry.name);
+    const key = path.relative(src, file);
+    if (key.includes("node_modules")) continue;
+    if (
+      !entry.isFile() &&
+      !(entry.isSymbolicLink() && statSync(file).isFile())
+    ) {
+      continue;
     }
-    for (const prefix of own.propertyPrefixes) {
-      reads.prefixes.push({ prefix, module });
-    }
+    keys.push(key.split(path.sep).join("/"));
   }
-  sourceReadsCache.set(cacheKey, { checked: check, files, reads });
+  return keys;
+}
+
+function indexed(files: ReadonlyArray<[string, SourceFile]>): LibraryReads {
+  const reads: LibraryReads = {
+    keys: [],
+    wordModules: new Map(),
+    prefixes: [],
+  };
+  for (const [key, file] of files) addReads(reads, key, file.reads);
   return reads;
+}
+
+// Appends in place: a pruner made earlier sees the module too, but its
+// `loadable` already rejected it, or that call would have read it.
+function addReads(reads: LibraryReads, key: string, own: SourceReads): void {
+  const module = reads.keys.push(key) - 1;
+  for (const word of own.words) {
+    const modules = reads.wordModules.get(word);
+    if (modules) modules.push(module);
+    else reads.wordModules.set(word, [module]);
+  }
+  for (const prefix of own.propertyPrefixes) {
+    reads.prefixes.push({ prefix, module });
+  }
 }
 
 // Only the library modules `loadable` accepts count, since only
@@ -594,7 +662,7 @@ function librarySourceReads(
 function externalReads(
   app: SourceReads,
   library: LibraryReads,
-  loadable: (key: string) => boolean = () => true,
+  loadable: (key: string) => boolean,
 ): ExternalReads {
   // Memoized, since `loadable` would otherwise run once per word.
   const loads = new Map<number, boolean>();
