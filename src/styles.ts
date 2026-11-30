@@ -315,20 +315,64 @@ export function createStylePruner(
 export type SafelistEntry = string | RegExp;
 
 /** Continues a class token: `.x--grid` isn't in `.x--grid-narrow`. */
-const CLASS_CHAR = /[\w-]/;
+function isClassChar(code: number): boolean {
+  return (
+    (code >= 97 && code <= 122) || // a-z
+    (code >= 65 && code <= 90) || // A-Z
+    (code >= 48 && code <= 57) || // 0-9
+    code === 95 || // _
+    code === 45 // -
+  );
+}
 
-/** Whether `selector` names class `cls` (escaped as CSS writes it) whole. */
-function namesClass(selector: string, cls: string): boolean {
-  const name = `.${cls.replace(/[^\w-]/g, "\\$&")}`;
+const NOT_CLASS_CHAR = /[^\w-]/g;
+
+// Whether `selector` names a class of `names` (each escaped as CSS
+// writes it) whole: from a `.`, a run of class characters and escapes
+// that ends before one more class character.
+function namesAnyClass(selector: string, names: ReadonlySet<string>): boolean {
   for (
-    let at = selector.indexOf(name);
-    at !== -1;
-    at = selector.indexOf(name, at + 1)
+    let dot = selector.indexOf(".");
+    dot !== -1;
+    dot = selector.indexOf(".", dot + 1)
   ) {
-    const next = selector[at + name.length];
-    if (next === undefined || !CLASS_CHAR.test(next)) return true;
+    let end = dot + 1;
+    for (;;) {
+      while (end < selector.length && isClassChar(selector.charCodeAt(end))) {
+        end++;
+      }
+      if (names.has(selector.slice(dot + 1, end))) return true;
+      // An escape (`\:`) continues the name.
+      if (selector[end] !== "\\" || end + 1 >= selector.length) break;
+      end += 2;
+    }
   }
   return false;
+}
+
+// `safelist` as one test per selector. Its classes are looked up from
+// each `.` in the selector instead of searched for one by one, since a
+// page's safelist may list hundreds.
+function safelistMatcher(
+  safelist: readonly SafelistEntry[],
+): ((selector: string) => boolean) | undefined {
+  if (safelist.length === 0) return undefined;
+  const names = new Set<string>();
+  const patterns: RegExp[] = [];
+  for (const entry of safelist) {
+    if (typeof entry !== "string") patterns.push(entry);
+    else {
+      const cls = entry.startsWith(".") ? entry.slice(1) : entry;
+      names.add(cls.replace(NOT_CLASS_CHAR, "\\$&"));
+    }
+  }
+  return (selector) =>
+    (names.size > 0 && namesAnyClass(selector, names)) ||
+    patterns.some((pattern) => {
+      // A `g` or `y` RegExp carries `lastIndex` from its last test.
+      pattern.lastIndex = 0;
+      return pattern.test(selector);
+    });
 }
 
 /** Whether `selector` matches an entry of `safelist`. */
@@ -336,17 +380,7 @@ export function isSafelisted(
   selector: string,
   safelist: readonly SafelistEntry[],
 ): boolean {
-  return safelist.some((entry) => {
-    if (typeof entry === "string") {
-      return namesClass(
-        selector,
-        entry.startsWith(".") ? entry.slice(1) : entry,
-      );
-    }
-    // A `g` or `y` RegExp carries `lastIndex` from its last test.
-    entry.lastIndex = 0;
-    return entry.test(selector);
-  });
+  return safelistMatcher(safelist)?.(selector) ?? false;
 }
 
 /**
@@ -382,9 +416,9 @@ export function libraryStylePruner(input: {
   for (const code of librarySources(spec, projectRoot, input.loadable)) {
     readsIn(code, external);
   }
-  // What the app's files name stays: a class it writes itself, or passes
-  // to a component, and every class starting with a prefix it builds names
-  // from (`` `x--tag--${color}` ``).
+  // What the app's files name stays, since the app may apply it: a class
+  // it writes itself, or passes to a component, and every class starting
+  // with a prefix it builds names from (`` `x--tag--${color}` ``).
   const named = new Set<string>(spec.styles.keep ?? []);
   const namedPrefixes: string[] = [];
   for (const { code } of input.files) {
@@ -400,7 +434,6 @@ export function libraryStylePruner(input: {
   // to render.
   const readable = (cls: string) =>
     cls.includes(tokens.marker) && tokens.text(cls).includes(`.${cls}`);
-  const safelist = input.safelist ?? [];
   const pruneRules = createStylePruner(
     (cls) =>
       defined.has(cls) &&
@@ -408,9 +441,7 @@ export function libraryStylePruner(input: {
       !namedPrefixes.some((prefix) => cls.startsWith(prefix)) &&
       readable(cls) &&
       isPruned(`.${cls}`),
-    safelist.length > 0
-      ? (selector) => isSafelisted(selector, safelist)
-      : undefined,
+    safelistMatcher(input.safelist ?? []),
   );
   return (css) => {
     const pruned = pruneRules(css);
