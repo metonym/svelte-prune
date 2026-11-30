@@ -6,6 +6,7 @@ import {
   type Export,
   type ExportResolver,
 } from "./exports";
+import { libraryCheck } from "./file-checks";
 import { LibraryPaths, libraryPaths, type LibrarySpec } from "./library-paths";
 import { installedMajor, requirePackageDir } from "./package";
 import { readPackageExports } from "./package-exports";
@@ -51,34 +52,68 @@ export class Library extends LibraryPaths {
   }
 }
 
-const componentsCache = new Map<
+const libraryCache = new Map<
   string,
-  { mtimeMs: number; components: ReadonlyMap<string, string> }
+  {
+    mtimeMs: number;
+    checked: number;
+    components: ReadonlyMap<string, string>;
+    library: Library;
+  }
 >();
 
 /**
- * Cached by the barrel's mtime, so a linked checkout edited between watch
- * rebuilds is reread.
+ * Cached by the barrel's mtime, checked once per `libraryCheck`, so a
+ * linked checkout edited between watch rebuilds is reread. The same
+ * `Library` until then, so what it resolves lazily (its exports,
+ * Svelte's version) is read once too.
  */
 export function libraryAt(spec: LibrarySpec, root: string): Library {
-  const barrel = path.join(root, spec.srcDir, spec.barrel);
-  const { mtimeMs } = statSync(barrel);
   const cacheKey = `${spec.name}\0${root}`;
-  let cached = componentsCache.get(cacheKey);
-  if (cached?.mtimeMs !== mtimeMs) {
-    const components = new Map<string, string>();
-    const prefix = libraryPaths(spec).srcPrefix;
-    for (const [name, target] of readPackageExports(root, spec)) {
-      if (target.name === "default" && target.path.endsWith(".svelte")) {
-        components.set(name, target.path.slice(prefix.length));
+  const cached = libraryCache.get(cacheKey);
+  const check = libraryCheck();
+  if (cached?.checked !== check) {
+    const { mtimeMs } = statSync(path.join(root, spec.srcDir, spec.barrel));
+    if (cached?.mtimeMs === mtimeMs) {
+      cached.checked = check;
+    } else {
+      const components = new Map<string, string>();
+      const prefix = libraryPaths(spec).srcPrefix;
+      for (const [name, target] of readPackageExports(root, spec)) {
+        if (target.name === "default" && target.path.endsWith(".svelte")) {
+          components.set(name, target.path.slice(prefix.length));
+        }
       }
+      const library = new Library(spec, root, components);
+      libraryCache.set(cacheKey, {
+        mtimeMs,
+        checked: check,
+        components,
+        library,
+      });
+      return library;
     }
-    cached = { mtimeMs, components };
-    componentsCache.set(cacheKey, cached);
   }
-  return new Library(spec, root, cached.components);
+  if (cached.library.spec !== spec) {
+    cached.library = new Library(spec, root, cached.components);
+  }
+  return cached.library;
 }
 
+const packageRoots = new Map<string, { checked: number; root: string }>();
+
+// The package is resolved from `projectRoot` only once per
+// `libraryCheck`, since an install can move between builds.
 export function loadLibrary(spec: LibrarySpec, projectRoot: string): Library {
-  return libraryAt(spec, requirePackageDir(spec.name, projectRoot));
+  const key = `${spec.name}\0${projectRoot}`;
+  const check = libraryCheck();
+  let cached = packageRoots.get(key);
+  if (cached?.checked !== check) {
+    cached = {
+      checked: check,
+      root: requirePackageDir(spec.name, projectRoot),
+    };
+    packageRoots.set(key, cached);
+  }
+  return libraryAt(spec, cached.root);
 }

@@ -16,7 +16,6 @@ import {
   loadComponentModel,
   loadScriptModel,
   type MirroredStore,
-  recheckScriptModels,
 } from "./component-model";
 import {
   type ContextResolver,
@@ -24,6 +23,7 @@ import {
   type EvalScope,
   evaluate,
 } from "./evaluate";
+import { libraryCheck, recheckLibraryFiles } from "./file-checks";
 import type { Library } from "./library";
 import { classTokensOf, isPrefixToken } from "./library-paths";
 import { type LiveResult, walkLive } from "./live-walk";
@@ -124,15 +124,22 @@ const GET_CONTEXT = /\bget(?:All)?Contexts?\(/;
 const SET_OTHER_CONTEXT = /setContext\(\s*(?!["'][^"']*["']\s*[,)])/;
 const librarySourcesCache = new Map<
   string,
-  { signature: string; sources: LibrarySources }
+  { signature: string; checked: number; sources: LibrarySources }
 >();
 
+// Cached by the package's signature, which is read only once
+// per `libraryCheck`.
 async function readLibrarySources(library: Library): Promise<LibrarySources> {
-  const signature = await packageSignature(library.root, library.spec.srcDir);
   const cached = librarySourcesCache.get(library.src);
-  if (cached?.signature === signature) return cached.sources;
+  const check = libraryCheck();
+  if (cached?.checked === check) return cached.sources;
+  const signature = await packageSignature(library.root, library.spec.srcDir);
+  if (cached?.signature === signature) {
+    cached.checked = check;
+    return cached.sources;
+  }
   const sources = await scanLibrarySources(library);
-  librarySourcesCache.set(library.src, { signature, sources });
+  librarySourcesCache.set(library.src, { signature, checked: check, sources });
   return sources;
 }
 
@@ -659,9 +666,11 @@ export async function analyzeUsage(input: {
   bundled: Iterable<string>;
   modules: Iterable<ModuleUsage>;
   options?: UsageOptions;
+  /** `false` when the caller started this analysis's check itself. */
+  recheck?: boolean;
 }): Promise<UsageAnalysis> {
   const { library } = input;
-  recheckScriptModels();
+  if (input.recheck !== false) recheckLibraryFiles();
   const sources = await readLibrarySources(library);
   const options = input.options ?? {};
   // Each model once per analysis: `loadComponentModel` checks the file's

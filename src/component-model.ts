@@ -20,6 +20,7 @@ import {
   type Export,
   type ExportResolver,
 } from "./exports";
+import { libraryCheck } from "./file-checks";
 
 function markUnknown(
   model: ComponentModel,
@@ -171,31 +172,32 @@ function runeCall(
   };
 }
 
-const cache = new Map<string, { mtimeMs: number; model: ComponentModel }>();
+const cache = new Map<
+  string,
+  { mtimeMs: number; checked: number; model: ComponentModel }
+>();
 
-/** Cached by path and mtime, so a library edited under `--watch` reloads. */
+/**
+ * Cached by path and mtime, checked once per `libraryCheck`, so a library
+ * edited under `--watch` reloads.
+ */
 export function loadComponentModel(src: string, key: string): ComponentModel {
   const file = path.join(src, key);
-  const { mtimeMs } = statSync(file);
   const cached = cache.get(file);
-  if (cached?.mtimeMs === mtimeMs) return cached.model;
+  const check = libraryCheck();
+  if (cached?.checked === check) return cached.model;
+  const { mtimeMs } = statSync(file);
+  if (cached?.mtimeMs === mtimeMs) {
+    cached.checked = check;
+    return cached.model;
+  }
   const model = buildComponentModel(
     readFileSync(file, "utf8"),
     key,
     libraryResolver(src),
   );
-  cache.set(file, { mtimeMs, model });
+  cache.set(file, { mtimeMs, checked: check, model });
   return model;
-}
-
-/**
- * A `.js` module's mtime is checked once per analysis, not per
- * helper call.
- */
-let analysisCount = 0;
-
-export function recheckScriptModels(): void {
-  analysisCount++;
 }
 
 const exportResolvers = new Map<
@@ -205,8 +207,9 @@ const exportResolvers = new Map<
 
 function exportsUnder(src: string): ExportResolver {
   let cached = exportResolvers.get(src);
-  if (cached?.checked !== analysisCount) {
-    cached = { checked: analysisCount, resolver: createExportResolver(src) };
+  const check = libraryCheck();
+  if (cached?.checked !== check) {
+    cached = { checked: check, resolver: createExportResolver(src) };
     exportResolvers.set(src, cached);
   }
   return cached.resolver;
@@ -254,10 +257,11 @@ export function loadScriptModel(
 ): ComponentModel | undefined {
   const file = path.join(src, key);
   const cached = scriptCache.get(file);
-  if (cached?.checked === analysisCount) return cached.model;
+  const check = libraryCheck();
+  if (cached?.checked === check) return cached.model;
   const { mtimeMs } = statSync(file);
   if (cached?.mtimeMs === mtimeMs) {
-    cached.checked = analysisCount;
+    cached.checked = check;
     return cached.model;
   }
   let model: ComponentModel | undefined;
@@ -285,7 +289,7 @@ export function loadScriptModel(
   } catch {
     model = undefined;
   }
-  scriptCache.set(file, { mtimeMs, checked: analysisCount, model });
+  scriptCache.set(file, { mtimeMs, checked: check, model });
   return model;
 }
 

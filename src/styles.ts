@@ -4,12 +4,13 @@
  * that nothing can render. Classes the stylesheets don't define (the app's
  * own, Svelte's scoping hashes, other packages') never remove a rule.
  */
-import { globSync, readdirSync, readFileSync } from "node:fs";
+import { globSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 
 import { filterCss } from "caligula";
 import { type ParsedSelector, parseSelectorList } from "caligula/selector";
 
+import { libraryCheck, recheckLibraryFiles } from "./file-checks";
 import {
   classTokensOf,
   isPrefixToken,
@@ -123,16 +124,19 @@ function unquote(text: string): string {
 /** What may read a custom property or `@keyframes` from outside the CSS. */
 type ExternalReads = {
   /**
-   * Words (`[\w-]+`, `--x` included) in the app's files and the
-   * library's sources.
+   * Whether a word (`[\w-]+`, `--x` included) is in the app's files or
+   * the library's sources.
    */
-  words: Set<string>;
+  hasWord: (word: string) => boolean;
   /**
    * Custom property prefixes a source builds names from (`--tone-`
    * in `` `--tone-${t}` ``).
    */
   propertyPrefixes: string[];
 };
+
+/** What one source may read: its words, and the prefixes it builds. */
+type SourceReads = { words: Set<string>; propertyPrefixes: string[] };
 
 const WORD = /[\w-]+/g;
 /**
@@ -150,7 +154,7 @@ const BUILT_PROPERTY = /(?<![\w!-])(--[\w-]*)(?:\$\{|["'`]\s*\+)/g;
 const WRITTEN_PROPERTY = /\.(?:set|remove)Property\(\s*[`'"](--[\w-]*)/g;
 
 /** Adds what `code` may read to `into`. */
-function readsIn(code: string, into: ExternalReads): void {
+function readsIn(code: string, into: SourceReads): void {
   const reads = code.replace(WRITTEN_PROPERTY, (write: string, name: string) =>
     write.slice(0, -name.length),
   );
@@ -175,7 +179,7 @@ function pruneUnread(
   external: ExternalReads,
 ): { css: string; rules: number; declarations: number } {
   const readOutside = (property: string) =>
-    external.words.has(property) ||
+    external.hasWord(property) ||
     external.propertyPrefixes.some((prefix) => property.startsWith(prefix));
   let rules = 0;
   let declarations = 0;
@@ -205,7 +209,7 @@ function pruneUnread(
         if (
           !defined.keyframes.has(keyframes) ||
           words.has(keyframes) ||
-          external.words.has(keyframes)
+          external.hasWord(keyframes)
         ) {
           return undefined;
         }
@@ -400,22 +404,28 @@ export function libraryStylePruner(input: {
   /** Files whose class names stay: the app's, as `content` reads them. */
   files: Iterable<{ code: string }>;
   safelist?: readonly SafelistEntry[] | undefined;
+  /**
+   * `false` trusts what an earlier call or analysis read of the
+   * library's stylesheets and sources, as `analyzeFiles`' `recheck` does.
+   * @default true
+   */
+  recheck?: boolean | undefined;
 }): StylePruner | undefined {
   const { spec, projectRoot, isPruned } = input;
   const tokens = classTokensOf(spec);
   if (!spec.styles || !tokens) return undefined;
-  const library = newDefined();
-  for (const file of stylesheetFiles(spec.styles.stylesheets, projectRoot)) {
-    definedIn(readFileSync(file, "utf8"), library);
-  }
+  if (input.recheck !== false) recheckLibraryFiles();
+  const library = definedBy(spec.styles.stylesheets, projectRoot);
   const defined = library.classes;
   // Custom properties and keyframes the app's files or the library's own
   // sources name stay: a script may read or set them.
-  const external: ExternalReads = { words: new Set(), propertyPrefixes: [] };
-  for (const { code } of input.files) readsIn(code, external);
-  for (const code of librarySources(spec, projectRoot, input.loadable)) {
-    readsIn(code, external);
-  }
+  const app: SourceReads = { words: new Set(), propertyPrefixes: [] };
+  for (const { code } of input.files) readsIn(code, app);
+  const external = externalReads(
+    app,
+    librarySourceReads(spec, projectRoot),
+    input.loadable,
+  );
   // What the app's files name stays, since the app may apply it: a class
   // it writes itself, or passes to a component, and every class starting
   // with a prefix it builds names from (`` `x--tag--${color}` ``).
@@ -455,21 +465,156 @@ export function libraryStylePruner(input: {
   };
 }
 
+const stylesheetsCache = new Map<
+  string,
+  { checked: number; parts: Defined[]; defined: Defined }
+>();
+const definedCache = new Map<
+  string,
+  { mtimeMs: number; checked: number; defined: Defined }
+>();
+
+// Each stylesheet is parsed only once per mtime, and statted once per
+// `libraryCheck`, since a library's stylesheets run to megabytes and a
+// build prunes every CSS file with them.
+function definedBy(
+  stylesheets: readonly string[],
+  projectRoot: string,
+): Defined {
+  const key = `${projectRoot}\0${stylesheets.join("\0")}`;
+  const check = libraryCheck();
+  const cached = stylesheetsCache.get(key);
+  if (cached?.checked === check) return cached.defined;
+  const parts = stylesheetFiles(stylesheets, projectRoot).map((file) =>
+    definedInFile(file, check),
+  );
+  if (
+    cached?.parts.length === parts.length &&
+    cached.parts.every((part, i) => part === parts[i])
+  ) {
+    cached.checked = check;
+    return cached.defined;
+  }
+  const defined = newDefined();
+  for (const part of parts) {
+    for (const cls of part.classes) defined.classes.add(cls);
+    for (const prop of part.properties) defined.properties.add(prop);
+    for (const name of part.keyframes) defined.keyframes.add(name);
+  }
+  stylesheetsCache.set(key, { checked: check, parts, defined });
+  return defined;
+}
+
+function definedInFile(file: string, check: number): Defined {
+  const cached = definedCache.get(file);
+  if (cached?.checked === check) return cached.defined;
+  const { mtimeMs } = statSync(file);
+  if (cached?.mtimeMs === mtimeMs) {
+    cached.checked = check;
+    return cached.defined;
+  }
+  const defined = newDefined();
+  definedIn(readFileSync(file, "utf8"), defined);
+  definedCache.set(file, { mtimeMs, checked: check, defined });
+  return defined;
+}
+
+/** What a library's sources read, by module key (`utils/x.js`). */
+type LibraryReads = {
+  keys: string[];
+  /** Each word's modules, as indexes into `keys`. */
+  wordModules: Map<string, number[]>;
+  prefixes: Array<{ prefix: string; module: number }>;
+};
+
 const SOURCE = /\.(?:svelte|[cm]?[jt]s)$/;
 
-/** The library's `.svelte` and script files, as text. */
-function librarySources(
+const sourceReadsCache = new Map<
+  string,
+  {
+    checked: number;
+    files: Map<string, { mtimeMs: number; reads: SourceReads }>;
+    reads: LibraryReads;
+  }
+>();
+
+// Indexed by word, so a pruner never merges the words of every module
+// that can load. Each file is read only once per mtime, and the
+// directory listed and statted once per `libraryCheck`.
+function librarySourceReads(
   spec: LibrarySpec,
   projectRoot: string,
-  loadable: (key: string) => boolean = () => true,
-): string[] {
+): LibraryReads {
+  const cacheKey = `${spec.name}\0${spec.srcDir}\0${projectRoot}`;
+  const check = libraryCheck();
+  const cached = sourceReadsCache.get(cacheKey);
+  if (cached?.checked === check) return cached.reads;
   const src = path.join(requirePackageDir(spec.name, projectRoot), spec.srcDir);
-  return readdirSync(src, { recursive: true, encoding: "utf8" })
-    .filter(
-      (file) =>
-        SOURCE.test(file) &&
-        !file.includes("node_modules") &&
-        loadable(file.split(path.sep).join("/")),
-    )
-    .map((file) => readFileSync(path.join(src, file), "utf8"));
+  const keys = readdirSync(src, { recursive: true, encoding: "utf8" })
+    .filter((file) => SOURCE.test(file) && !file.includes("node_modules"))
+    .map((file) => file.split(path.sep).join("/"));
+  const files = new Map<string, { mtimeMs: number; reads: SourceReads }>();
+  let changed = cached?.files.size !== keys.length;
+  for (const key of keys) {
+    const file = path.join(src, key);
+    const { mtimeMs } = statSync(file);
+    const known = cached?.files.get(key);
+    if (known?.mtimeMs === mtimeMs) {
+      files.set(key, known);
+      continue;
+    }
+    changed = true;
+    const reads: SourceReads = { words: new Set(), propertyPrefixes: [] };
+    readsIn(readFileSync(file, "utf8"), reads);
+    files.set(key, { mtimeMs, reads });
+  }
+  if (cached && !changed) {
+    cached.checked = check;
+    return cached.reads;
+  }
+  const reads: LibraryReads = { keys, wordModules: new Map(), prefixes: [] };
+  for (const [module, key] of keys.entries()) {
+    const own = files.get(key)?.reads;
+    if (!own) continue;
+    for (const word of own.words) {
+      const modules = reads.wordModules.get(word);
+      if (modules) modules.push(module);
+      else reads.wordModules.set(word, [module]);
+    }
+    for (const prefix of own.propertyPrefixes) {
+      reads.prefixes.push({ prefix, module });
+    }
+  }
+  sourceReadsCache.set(cacheKey, { checked: check, files, reads });
+  return reads;
+}
+
+// Only the library modules `loadable` accepts count, since only
+// those run.
+function externalReads(
+  app: SourceReads,
+  library: LibraryReads,
+  loadable: (key: string) => boolean = () => true,
+): ExternalReads {
+  // Memoized, since `loadable` would otherwise run once per word.
+  const loads = new Map<number, boolean>();
+  const moduleLoads = (module: number) => {
+    let can = loads.get(module);
+    if (can === undefined) {
+      can = loadable(library.keys[module] ?? "");
+      loads.set(module, can);
+    }
+    return can;
+  };
+  return {
+    hasWord: (word) =>
+      app.words.has(word) ||
+      (library.wordModules.get(word)?.some(moduleLoads) ?? false),
+    propertyPrefixes: [
+      ...app.propertyPrefixes,
+      ...library.prefixes.flatMap(({ prefix, module }) =>
+        moduleLoads(module) ? [prefix] : [],
+      ),
+    ],
+  };
 }

@@ -13,6 +13,7 @@ import {
 import { type AppUsage, collectAppUsage } from "./app-usage";
 import { type ModuleUsage, readLibraryImport } from "./call-sites";
 import type { EvalScope } from "./evaluate";
+import { recheckLibraryFiles } from "./file-checks";
 import { type Library, loadLibrary } from "./library";
 import {
   type LibraryImport,
@@ -98,6 +99,7 @@ export function createUsageCollector(
   projectRoot: string,
   failed: Failure,
 ) {
+  recheckLibraryFiles();
   const library = loadLibrary(spec, projectRoot);
   const modules = new Map<string, { file: string; code: string }>();
 
@@ -123,6 +125,7 @@ export function createUsageCollector(
       options: UsageOptions,
       imports: Iterable<LibraryImport>,
     ): Promise<UsageResult | { warning: string }> {
+      recheckLibraryFiles();
       try {
         const bundled = new Set<string>();
         for (const id of bundledIds) {
@@ -137,6 +140,7 @@ export function createUsageCollector(
             bundled,
             modules: unread ? [...appUsage.modules, unread] : appUsage.modules,
             options,
+            recheck: false,
           }),
           library,
         );
@@ -217,7 +221,15 @@ export async function analyzeFiles(input: {
   failure: Failure;
   /** `collectAppUsage(files)`, if the caller already has it. */
   appUsage?: AppUsage;
+  /**
+   * `false` trusts what an earlier analysis read of the library, for a
+   * caller analyzing one unchanged install many times: it reads no
+   * library file it read before, and it never notices one changed.
+   * @default true
+   */
+  recheck?: boolean | undefined;
 }): Promise<UsageResult | { warning: string }> {
+  if (input.recheck !== false) recheckLibraryFiles();
   try {
     const library = loadLibrary(input.library, input.projectRoot);
     const bundled: string[] = [];
@@ -237,7 +249,10 @@ export async function analyzeFiles(input: {
   }
 }
 
-/** A `bundled` key no module renders keeps every variant. */
+/**
+ * A `bundled` key no module renders keeps every variant. Its caller
+ * starts the check.
+ */
 async function analyzeBundle(
   library: Library,
   modules: readonly ModuleUsage[],
@@ -260,6 +275,7 @@ async function analyzeBundle(
       bundled: keys,
       modules: [...modules, unseen],
       options,
+      recheck: false,
     }),
     library,
   );
@@ -394,6 +410,7 @@ export async function specializeFiles(input: {
   let appUsage: AppUsage;
   let library: Library;
   let result: UsageResult;
+  recheckLibraryFiles();
   try {
     library = loadLibrary(input.library, input.projectRoot);
     appUsage = collectAppUsage(input.files, library, input.resolvedImports);
@@ -494,6 +511,8 @@ export async function specializeFiles(input: {
       loadable: result.analysis.loadable,
       files: input.files,
       safelist: input.safelist,
+      // The analysis above just checked the library's files.
+      recheck: false,
     });
   } catch (error) {
     return { warning: failure(input.library, error, input.failure) };
@@ -614,6 +633,7 @@ export async function writeLibraryForTailwind(
   result: SpecializedComponents | undefined,
   failure: Failure,
 ): Promise<string | undefined> {
+  recheckLibraryFiles();
   try {
     const { writeTailwindSources } = await import("./tailwind-sources");
     await writeTailwindSources(
