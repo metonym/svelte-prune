@@ -21,6 +21,7 @@ import {
   type ExportResolver,
 } from "./exports";
 import { libraryCheck } from "./file-checks";
+import { SveltePruneError, type SveltePruneErrorCode } from "./util";
 
 function markUnknown(
   model: ComponentModel,
@@ -153,7 +154,14 @@ export type MirroredStore = {
   readonly aliases: readonly string[];
 };
 
-export class UnsupportedComponentError extends Error {}
+// A component that renders the library's components in a way the
+// analysis can't follow, so the build goes on unpruned.
+export class UnsupportedComponentError extends SveltePruneError {
+  constructor(message: string, options?: ErrorOptions) {
+    const code: SveltePruneErrorCode = "SP_UNSUPPORTED_COMPONENT";
+    super(code, message, options);
+  }
+}
 
 const VALUE_RUNES = new Set(["$state", "$state.raw", "$derived"]);
 

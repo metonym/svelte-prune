@@ -17,6 +17,7 @@ import {
   type LibrarySpec,
 } from "./library-paths";
 import { requirePackageDir } from "./package";
+import { SveltePruneError } from "./util";
 
 type PrunedStyles = {
   css: string;
@@ -46,7 +47,8 @@ export function stylesheetFiles(
     const name = parts.slice(0, nameLength).join("/");
     const rest = parts.slice(nameLength).join("/");
     if (!rest) {
-      throw new Error(
+      throw new SveltePruneError(
+        "SP_STYLESHEET_NOT_IN_PACKAGE",
         `\`styles.stylesheets\` names "${stylesheet}", not a file in a package.`,
       );
     }
@@ -62,7 +64,8 @@ export function stylesheetFiles(
           }
         });
     if (found.length === 0) {
-      throw new Error(
+      throw new SveltePruneError(
+        "SP_STYLESHEET_NOT_FOUND",
         `\`styles.stylesheets\` names "${stylesheet}", which matches no file.`,
       );
     }

@@ -11,3 +11,4 @@ export {
 } from "./analysis";
 export type { LibrarySpec } from "./library-paths";
 export type { SveltePruneOptions } from "./optimizer";
+export { SveltePruneError, type SveltePruneErrorCode } from "./util";

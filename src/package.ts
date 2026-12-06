@@ -3,6 +3,8 @@ import { readdir } from "node:fs/promises";
 import Module, { createRequire } from "node:module";
 import path from "node:path";
 
+import { SveltePruneError } from "./util";
+
 const JS_OR_SVELTE = /\.(js|svelte)$/;
 
 export async function listJsAndSvelteFiles(root: string): Promise<string[]> {
@@ -66,7 +68,10 @@ function resolvePackageDir(
 export function requirePackageDir(name: string, from?: string): string {
   const dir = resolvePackageDir(name, from);
   if (!dir) {
-    throw new Error(`Could not resolve an installed "${name}" package.`);
+    throw new SveltePruneError(
+      "SP_PACKAGE_NOT_FOUND",
+      `Could not resolve an installed "${name}" package.`,
+    );
   }
   return dir;
 }

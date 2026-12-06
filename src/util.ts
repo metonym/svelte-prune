@@ -31,6 +31,36 @@ export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+// The error class lives here, beside errorMessage, since every entry loads
+// this module already: a module of its own would add one to each start.
+
+/**
+ * Which failure it is, stable across releases: a code is never reused for
+ * another meaning.
+ */
+export type SveltePruneErrorCode =
+  /** A package the spec or `styles.stylesheets` names isn't installed. */
+  | "SP_PACKAGE_NOT_FOUND"
+  /** `styles.stylesheets` names a package, not a file in it. */
+  | "SP_STYLESHEET_NOT_IN_PACKAGE"
+  /** `styles.stylesheets` names a file, or a glob, that matches no file. */
+  | "SP_STYLESHEET_NOT_FOUND"
+  /** A render of the library's components the analysis can't follow. */
+  | "SP_UNSUPPORTED_COMPONENT";
+
+/** An error svelte-prune names: its `code` says which failure. */
+export class SveltePruneError extends Error {
+  readonly code: SveltePruneErrorCode;
+  constructor(
+    code: SveltePruneErrorCode,
+    message: string,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+    this.code = code;
+  }
+}
+
 /**
  * The key a bundler-resolved import is recorded under:
  * `import … from source` in file `from`.

@@ -153,26 +153,23 @@ export async function scanLibrarySources(
   library: Library,
 ): Promise<LibrarySources> {
   const { src } = library;
+  const files = await listJsAndSvelteFiles(src);
+  const codes = await mapLimit(files, OPEN_FILES, (file) =>
+    readFile(path.join(src, file), "utf8"),
+  );
+  let graph: LibraryModules | undefined;
   const sources: LibrarySources = {
     scriptTokens: new Set(),
     scriptTokensOf: new Map(),
     graph: () => {
-      throw new Error("unset");
+      graph ??= readModuleGraph(library, files, sources.scriptTokensOf);
+      return graph;
     },
     componentContexts: new Set(),
     scriptContexts: new Set(),
     unknownScriptContext: false,
     scriptReadsContext: false,
     scriptContextReads: new Set(),
-  };
-  const files = await listJsAndSvelteFiles(src);
-  const codes = await mapLimit(files, OPEN_FILES, (file) =>
-    readFile(path.join(src, file), "utf8"),
-  );
-  let graph: LibraryModules | undefined;
-  sources.graph = () => {
-    graph ??= readModuleGraph(library, files, sources.scriptTokensOf);
-    return graph;
   };
   for (const [i, file] of files.entries()) {
     const code = codes[i] ?? "";
