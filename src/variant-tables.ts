@@ -14,6 +14,7 @@ import type { Binding } from "svelte-ast/scope";
 import { walk } from "svelte-ast/walk";
 
 import type { Node } from "./ast";
+import { mapLimit } from "./bounded";
 import type { ModuleUsage } from "./call-sites";
 import {
   type ComponentModel,
@@ -80,6 +81,10 @@ const EMPTY_SCAN: Scan = {
   readers: new Map(),
   barrel: new Map(),
 };
+
+// Library files read at once, so a large library stays well under
+// macOS's default limit of 256 open files.
+const OPEN_FILES = 64;
 
 const TV_SOURCES = new Set(["tailwind-variants", "tailwind-variants/lite"]);
 const MARKER = "tailwind-variants";
@@ -279,8 +284,8 @@ function lex(file: string, code: string): Lexed {
 export async function scanVariantTables(library: Library): Promise<Scan> {
   const { src } = library;
   const files = await listJsAndSvelteFiles(src);
-  const codes = await Promise.all(
-    files.map((file) => readFile(path.join(src, file), "utf8")),
+  const codes = await mapLimit(files, OPEN_FILES, (file) =>
+    readFile(path.join(src, file), "utf8"),
   );
   const tables = new Map<TableId, Table>();
   /** Module -> export name -> the table it is. */
@@ -490,8 +495,8 @@ export async function scriptRendersComponents(
   const files = (await listJsAndSvelteFiles(library.src)).filter((file) =>
     file.endsWith(".js"),
   );
-  const codes = await Promise.all(
-    files.map((file) => readFile(path.join(library.src, file), "utf8")),
+  const codes = await mapLimit(files, OPEN_FILES, (file) =>
+    readFile(path.join(library.src, file), "utf8"),
   );
   const reason = scriptReads(library, files, codes);
   scriptReadsCache.set(library.src, { signature, reason });

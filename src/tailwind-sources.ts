@@ -10,10 +10,15 @@
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
+import { mapLimit } from "./bounded";
 import type { Library } from "./library";
 import type { LibrarySpec } from "./library-paths";
 import { realpath } from "./util";
 import { scriptRendersComponents } from "./variant-tables";
+
+// Files read or written at once, so a large library stays well under
+// macOS's default limit of 256 open files.
+const OPEN_FILES = 64;
 
 const MODULE_SCRIPT = /<script\b[^>]*\b(?:module|context=["']module["'])/;
 
@@ -60,26 +65,24 @@ async function sourcesFor(
   const everyComponent =
     !rewrite || (await scriptRendersComponents(library)) !== undefined;
   const files = new Map<string, string>();
-  await Promise.all(
-    (await listFiles(src)).map(async (key) => {
-      if (NEVER_RENDERED.test(key)) return;
-      const file = path.join(src, key);
-      const rewritten = rewrite?.sources.get(file)?.code;
-      if (rewritten !== undefined) {
-        files.set(key, rewritten);
-        return;
-      }
-      const code = await readFile(file, "utf8");
-      if (
-        everyComponent ||
-        !key.endsWith(".svelte") ||
-        rewrite?.liveComponents.has(key) ||
-        MODULE_SCRIPT.test(code)
-      ) {
-        files.set(key, code);
-      }
-    }),
-  );
+  await mapLimit(await listFiles(src), OPEN_FILES, async (key) => {
+    if (NEVER_RENDERED.test(key)) return;
+    const file = path.join(src, key);
+    const rewritten = rewrite?.sources.get(file)?.code;
+    if (rewritten !== undefined) {
+      files.set(key, rewritten);
+      return;
+    }
+    const code = await readFile(file, "utf8");
+    if (
+      everyComponent ||
+      !key.endsWith(".svelte") ||
+      rewrite?.liveComponents.has(key) ||
+      MODULE_SCRIPT.test(code)
+    ) {
+      files.set(key, code);
+    }
+  });
   return files;
 }
 
@@ -91,26 +94,24 @@ async function sync(dir: string, files: ReadonlyMap<string, string>) {
   } catch {
     // Not written yet.
   }
-  await Promise.all(
-    existing
-      .filter((key) => !files.has(key))
-      .map((key) => rm(path.join(dir, key), { force: true })),
+  await mapLimit(
+    existing.filter((key) => !files.has(key)),
+    OPEN_FILES,
+    (key) => rm(path.join(dir, key), { force: true }),
   );
   const present = new Set(existing);
-  await Promise.all(
-    [...files].map(async ([key, code]) => {
-      const file = path.join(dir, key);
-      if (present.has(key)) {
-        try {
-          if ((await readFile(file, "utf8")) === code) return;
-        } catch {
-          // Gone since it was listed.
-        }
+  await mapLimit([...files], OPEN_FILES, async ([key, code]) => {
+    const file = path.join(dir, key);
+    if (present.has(key)) {
+      try {
+        if ((await readFile(file, "utf8")) === code) return;
+      } catch {
+        // Gone since it was listed.
       }
-      await mkdir(path.dirname(file), { recursive: true });
-      await writeFile(file, code);
-    }),
-  );
+    }
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, code);
+  });
 }
 
 /**

@@ -10,6 +10,7 @@ import {
 import { extractIdentifiers } from "svelte-ast/walk";
 
 import { forEachNode, type Node, parseModule } from "./ast";
+import { mapLimit } from "./bounded";
 import type { ModuleUsage } from "./call-sites";
 import {
   type ComponentModel,
@@ -97,6 +98,10 @@ type LibrarySources = {
   scriptContextReads: Set<string>;
 };
 
+// Library files read at once, so a large library stays well under
+// macOS's default limit of 256 open files.
+const OPEN_FILES = 64;
+
 /**
  * Built-ins a script may call as it loads without running anything of its
  * own: their arguments are checked like the rest.
@@ -161,8 +166,8 @@ export async function scanLibrarySources(
     scriptContextReads: new Set(),
   };
   const files = await listJsAndSvelteFiles(src);
-  const codes = await Promise.all(
-    files.map((file) => readFile(path.join(src, file), "utf8")),
+  const codes = await mapLimit(files, OPEN_FILES, (file) =>
+    readFile(path.join(src, file), "utf8"),
   );
   let graph: LibraryModules | undefined;
   sources.graph = () => {
