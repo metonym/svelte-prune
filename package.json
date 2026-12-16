@@ -48,6 +48,6 @@
   },
   "devDependencies": {
     "caligula": "0.4.0",
-    "svelte-ast": "0.17.0"
+    "svelte-ast": "0.18.0"
   }
 }
