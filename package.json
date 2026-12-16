@@ -38,6 +38,14 @@
     "node": ">=22"
   },
   "sideEffects": false,
+  "peerDependencies": {
+    "vite": ">=5"
+  },
+  "peerDependenciesMeta": {
+    "vite": {
+      "optional": true
+    }
+  },
   "devDependencies": {
     "caligula": "0.4.0",
     "svelte-ast": "0.17.0"
