@@ -17,7 +17,7 @@ jobs:
       - name: Install what the build bundles
         run: npx -y bun@1.5.0 install --no-save
       - name: Build with boatwright
-        run: npx -y bun@1.5.0 x --bun boatwright@0.5.0
+        run: npx -y bun@1.5.0 x --bun boatwright@0.6.0
       - name: Point npm at the token
         run: echo '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' > ~/.npmrc
       - name: Publish to npm
