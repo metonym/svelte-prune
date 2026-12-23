@@ -948,7 +948,7 @@ export function specializeComponent(
     edits.push({
       start: lastMarkup.end,
       end: lastMarkup.end,
-      print: () => IGNORE_UNUSED_CSS,
+      print: () => ignoreUnusedCss(scope.svelteMajor),
       silences: true,
     });
   }
@@ -1120,9 +1120,15 @@ function isDeclaredName(parent: Node | null, key: string | null): boolean {
   }
 }
 
-/** Above `<style>`: Svelte 3/4 read the first code, Svelte 5 the second. */
-const IGNORE_UNUSED_CSS =
-  "<!-- svelte-ignore css-unused-selector css_unused_selector -->";
+/**
+ * Svelte 3/4 read the dashed code. Svelte 5 in runes mode warns about it
+ * and reads no further, so both go only where the version isn't known.
+ */
+function ignoreUnusedCss(svelteMajor: number | undefined): string {
+  const dashed =
+    svelteMajor === undefined || svelteMajor < 5 ? "css-unused-selector " : "";
+  return `<!-- svelte-ignore ${dashed}css_unused_selector -->`;
+}
 
 const IGNORE_UNUSED_PROP =
   "// svelte-ignore unused-export-let export_let_unused\n  ";
