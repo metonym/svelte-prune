@@ -128,6 +128,10 @@ function isWritePosition(parent: Node | null, field: string): boolean {
   }
 }
 
+// compat: Svelte finds a script's end, and whether it's TypeScript, by
+// matching these in the file's text, inside string literals too.
+const TAG_OPENER = /<(?=!--|\/?(?:script|style))/gi;
+
 function literalText(value: Value): string | null {
   if (value === UNKNOWN || value.size !== 1) return null;
   const [p] = value;
@@ -143,7 +147,7 @@ function literalText(value: Value): string | null {
     }
     return p < 0 ? `(${p})` : String(p);
   }
-  return JSON.stringify(p);
+  return JSON.stringify(p).replace(TAG_OPENER, "\\x3C");
 }
 
 function shortCircuits(
