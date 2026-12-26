@@ -1056,8 +1056,6 @@ function unrenderedImports(code: string): string[] {
     .map(([source]) => source);
 }
 
-const MAX_CLEANUP_PASSES = 8;
-
 function bump(counts: Map<string, number>, name: string): void {
   counts.set(name, (counts.get(name) ?? 0) + 1);
 }
@@ -1404,7 +1402,7 @@ function cleanUp(
 
   const removed: Candidate[] = [];
   let remaining = candidates;
-  for (let pass = 0; pass < MAX_CLEANUP_PASSES; pass++) {
+  for (;;) {
     const unused = remaining.filter((candidate) => !reads.has(candidate.name));
     if (unused.length === 0) break;
     for (const candidate of unused) {

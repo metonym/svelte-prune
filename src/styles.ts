@@ -171,7 +171,6 @@ const VAR_READ = /var\(\s*(--[\w-]+)/g;
 // `@container` and `if()` take `style(--mode: dark)`, so it's a read too.
 const STYLE_QUERY = /\bstyle\(.*/is;
 const PROPERTY = /--[\w-]+/g;
-const MAX_PASSES = 8;
 
 /**
  * Removes the custom properties `defined` declares that nothing reads (no
@@ -189,7 +188,7 @@ function pruneUnread(
     external.propertyPrefixes.some((prefix) => property.startsWith(prefix));
   let rules = 0;
   let declarations = 0;
-  for (let pass = 0; pass < MAX_PASSES; pass++) {
+  for (;;) {
     const read = new Set<string>();
     const words = new Set<string>();
     const scan = (text: string) => {
