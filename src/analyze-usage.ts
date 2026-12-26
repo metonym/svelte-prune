@@ -2,11 +2,7 @@ import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
-import {
-  lexComponent,
-  lexDynamicImports,
-  lexImportsExports,
-} from "svelte-ast/lexer";
+import { lexComponent, lexImportsExports } from "svelte-ast/lexer";
 import { extractIdentifiers } from "svelte-ast/walk";
 
 import { forEachNode, type Node, parseModule } from "./ast";
@@ -19,6 +15,10 @@ import {
   loadScriptModel,
   type MirroredStore,
 } from "./component-model";
+import {
+  componentDynamicImports,
+  scriptDynamicImports,
+} from "./dynamic-imports";
 import {
   type ContextResolver,
   createScope,
@@ -228,8 +228,6 @@ type LibraryModules = {
   runOnLoad: Set<string>;
 };
 
-const DYNAMIC_IMPORT = /\b(?:import|require)\s*\(|import\.meta\.glob/;
-
 function readModuleGraph(
   library: Library,
   files: readonly string[],
@@ -262,8 +260,9 @@ function readModuleImports(
 ): void {
   const imports = new Set<string>();
   graph.imports.set(file, imports);
+  const isComponent = file.endsWith(".svelte");
   let scripts: string[] = [code];
-  if (file.endsWith(".svelte")) {
+  if (isComponent) {
     const { instance, module } = lexComponent(code);
     scripts = [instance, module].flatMap((script) =>
       script ? [code.slice(script.content.start, script.content.end)] : [],
@@ -291,11 +290,12 @@ function readModuleImports(
         if (statement.source) follow(statement.source.value);
       }
     }
-    // Markup can import too: `{#await import("…")}`.
-    if (!DYNAMIC_IMPORT.test(code)) return;
-    for (const call of lexDynamicImports(code)) {
-      if (call.source) follow(call.source.value);
-      else graph.opaque.add(file);
+    const calls = isComponent
+      ? componentDynamicImports(code)
+      : scriptDynamicImports(code);
+    for (const { source } of calls) {
+      if (source === null) graph.opaque.add(file);
+      else follow(source);
     }
   } catch {
     graph.opaque.add(file);
