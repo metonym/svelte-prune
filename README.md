@@ -325,7 +325,7 @@ classTokens: {
 
 Once those rules are gone, the custom properties (`--x`)
 and `@keyframes` the stylesheets define go too when nothing reads them:
-no `var()` or animation left in the emitted CSS,
+no `var()`, `style()` query or animation left in the emitted CSS,
 and no file in `content` or source of the library naming them
 (a script may read one, or build its name, as in `` `--tone-${t}` ``,
 which keeps every `--tone-` property).

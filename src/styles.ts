@@ -168,13 +168,16 @@ function readsIn(code: string, into: SourceReads): void {
 }
 
 const VAR_READ = /var\(\s*(--[\w-]+)/g;
+// `@container` and `if()` take `style(--mode: dark)`, so it's a read too.
+const STYLE_QUERY = /\bstyle\(.*/is;
+const PROPERTY = /--[\w-]+/g;
 const MAX_PASSES = 8;
 
 /**
  * Removes the custom properties `defined` declares that nothing reads (no
- * `var()` left in `css`, nothing in `external`), until none is left, and
- * the `@keyframes` it defines that no declaration left names. Returns the
- * CSS and what it removed.
+ * `var()` or `style()` left in `css`, nothing in `external`), until none
+ * is left, and the `@keyframes` it defines that no declaration left names.
+ * Returns the CSS and what it removed.
  */
 function pruneUnread(
   css: string,
@@ -192,6 +195,8 @@ function pruneUnread(
     const scan = (text: string) => {
       for (const [, property] of text.matchAll(VAR_READ))
         if (property !== undefined) read.add(property);
+      const [query = ""] = STYLE_QUERY.exec(text) ?? [];
+      for (const [property] of query.matchAll(PROPERTY)) read.add(property);
       for (const [word] of text.matchAll(WORD)) words.add(word);
     };
     filterCss(css, {
