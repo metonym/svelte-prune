@@ -649,7 +649,9 @@ export function specializeComponent(
         const next = properties[i + 1];
         const previous = properties[i - 1];
         const start = next ? node.start : (previous?.end ?? node.start);
-        const end = next ? next.start : node.end;
+        // Alone, a trailing comma would leave `{ , }`.
+        const last = previous ? node.end : parent.end - 1;
+        const end = next?.start ?? last;
         edits.push({ start, end, print: () => "" });
         return;
       }
