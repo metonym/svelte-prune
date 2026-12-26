@@ -1030,10 +1030,11 @@ function unrenderedImports(code: string): string[] {
         typeof statement.source.value === "string" &&
         statement.source.value.endsWith(".svelte")
       ) {
-        imports.set(
-          statement.source.value,
-          statement.specifiers.map((specifier) => specifier.local.name),
-        );
+        const { value } = statement.source;
+        imports.set(value, [
+          ...(imports.get(value) ?? []),
+          ...statement.specifiers.map((specifier) => specifier.local.name),
+        ]);
       }
     }
   }
