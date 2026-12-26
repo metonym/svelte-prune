@@ -53,13 +53,14 @@ type Table = {
   /** `tv()`'s argument, in its module's model. */
   config: Node;
   /** Each variant's keys, or `null` for one that isn't an object literal. */
-  variants: Map<string, Node[] | null>;
+  variants: Map<string, Extract<Node, { type: "ObjectExpression" }> | null>;
   /**
    * Literal defaults; `UNKNOWN` for one that isn't, and for all if
    * `defaultVariants` can't be read.
    */
   defaults: Map<string, Literal | typeof UNKNOWN> | typeof UNKNOWN;
-  compounds: Node[];
+  /** `compoundVariants`, when it's an array literal. */
+  compounds?: Extract<Node, { type: "ArrayExpression" }>;
   /** A call returns an object of slot functions, not a string. */
   slots: boolean;
   /** Why it keeps every class whatever the app passes. */
@@ -159,7 +160,6 @@ function readTable(module: string, name: string, config: Node): Table {
     config,
     variants: new Map(),
     defaults: new Map(),
-    compounds: [],
     slots: false,
   };
   const props = properties(config);
@@ -183,7 +183,7 @@ function readTable(module: string, name: string, config: Node): Table {
       const keys = (property as Extract<Node, { type: "Property" }>).value;
       table.variants.set(
         variant,
-        properties(keys) ? (keys as { properties: Node[] }).properties : null,
+        keys.type === "ObjectExpression" && properties(keys) ? keys : null,
       );
     }
   }
@@ -205,12 +205,7 @@ function readTable(module: string, name: string, config: Node): Table {
   }
   const compounds = value("compoundVariants");
   if (compounds?.type === "ArrayExpression") {
-    table.compounds = compounds.elements.filter(
-      (element) => element !== null,
-    ) as Node[];
-  } else if (compounds) {
-    // Read as a whole: nothing to drop.
-    table.compounds = [];
+    table.compounds = compounds;
   }
   return table;
 }
@@ -851,19 +846,31 @@ function compoundLive(
 }
 
 /**
- * Removes `drop` from a list of properties or elements; a trailing comma
- * may stay.
+ * Removes `drop` from the properties or elements of the literal `owner`.
+ * With the last one goes the comma before it, not the one after, so a
+ * list keeps the trailing comma it had, and never has two.
  */
-function removals(list: readonly Node[], drop: ReadonlySet<Node>): Splice[] {
+function removals(
+  owner: Node,
+  list: readonly Node[],
+  drop: ReadonlySet<Node>,
+): Splice[] {
+  if (drop.size === 0) return [];
+  const lastKept = list.findLast((node) => !drop.has(node));
+  const last = list.at(-1);
+  if (!lastKept || !last) {
+    const { start, end } = span(owner);
+    return [{ start: start + 1, end: end - 1 }];
+  }
   const edits: Splice[] = [];
   for (const [i, node] of list.entries()) {
-    if (!drop.has(node)) continue;
+    if (node === lastKept) break;
     const next = list[i + 1];
-    edits.push({
-      start: span(node).start,
-      end: next ? span(next).start : span(node).end,
-    });
+    if (next && drop.has(node))
+      edits.push({ start: span(node).start, end: span(next).start });
   }
+  if (last !== lastKept)
+    edits.push({ start: span(lastKept).end, end: span(last).end });
   return edits;
 }
 
@@ -895,7 +902,7 @@ function rewriteTable(
     const kept = keptKeys(table, variant, passedTo(variant));
     if (!kept) continue;
     const drop = new Set(
-      keys.filter((property) => {
+      keys.properties.filter((property) => {
         const name = propertyName(
           property as Extract<Node, { type: "Property" }>,
         );
@@ -903,15 +910,18 @@ function rewriteTable(
       }),
     );
     stats.keys += drop.size;
-    edits.push(...removals(keys, drop));
+    edits.push(...removals(keys, keys.properties, drop));
   }
-  const dropCompounds = new Set(
-    table.compounds.filter(
-      (compound) => !compoundLive(table, compound, passedTo),
-    ),
-  );
-  stats.compounds += dropCompounds.size;
-  edits.push(...removals(table.compounds, dropCompounds));
+  if (table.compounds) {
+    const compounds = table.compounds.elements.filter(
+      (element) => element !== null,
+    );
+    const drop = new Set(
+      compounds.filter((compound) => !compoundLive(table, compound, passedTo)),
+    );
+    stats.compounds += drop.size;
+    edits.push(...removals(table.compounds, compounds, drop));
+  }
   return edits.length > 0 ? { edits, stats } : undefined;
 }
 
