@@ -198,12 +198,14 @@ function unreadImports(
 }
 
 function toResult(analysis: UsageAnalysis, library: Library): UsageResult {
+  const liveComponents = new Set<string>();
+  for (const [name, key] of library.components) {
+    if (analysis.liveComponents.has(key)) liveComponents.add(name);
+  }
   return {
     analysis,
     library,
-    liveComponents: new Set(
-      [...analysis.liveComponents].map((key) => path.posix.parse(key).name),
-    ),
+    liveComponents,
     isPruned: analysis.isPruned,
   };
 }
