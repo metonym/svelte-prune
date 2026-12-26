@@ -14,6 +14,7 @@ import { mapLimit } from "./bounded";
 import type { ModuleUsage } from "./call-sites";
 import {
   type ComponentModel,
+  type ContextKey,
   loadComponentModel,
   loadScriptModel,
   type MirroredStore,
@@ -89,13 +90,13 @@ type LibrarySources = {
    * needs it.
    */
   graph: () => LibraryModules;
-  componentContexts: Set<string>;
-  scriptContexts: Set<string>;
+  componentContexts: Set<ContextKey>;
+  scriptContexts: Set<ContextKey>;
   unknownScriptContext: boolean;
   /** A `.js` module reads a context whose key can't be read. */
   scriptReadsContext: boolean;
   /** Keys `.js` modules read, so what they do with each is unseen. */
-  scriptContextReads: Set<string>;
+  scriptContextReads: Set<ContextKey>;
 };
 
 // Library files read at once, so a large library stays well under
@@ -415,7 +416,7 @@ function loadableModules(
  * Per key: `undefined` (no provider above) or a provider's object, with
  * stores no reader can set.
  */
-type ContextValues = Map<string, Value>;
+type ContextValues = Map<ContextKey, Value>;
 
 /** Rounds after which context values stop flowing, so the fixpoint ends. */
 const MAX_CONTEXT_ROUNDS = 16;
@@ -429,10 +430,10 @@ function contextValues(
   usages: Map<string, ComponentUsage>,
   resolver: ContextResolver,
   svelteMajor: number | undefined,
-  scriptReads: ReadonlySet<string>,
+  scriptReads: ReadonlySet<ContextKey>,
 ): ContextValues {
   const values: ContextValues = new Map();
-  const leaks = new Map<string, Set<string>>();
+  const leaks = new Map<ContextKey, Set<string>>();
   for (const key of scriptReads) leaks.set(key, new Set(["*"]));
   for (const key of usages.keys()) {
     const model = modelOf(key);
@@ -443,7 +444,7 @@ function contextValues(
       leaks.set(contextKey, all);
     }
   }
-  const unflowable = new Set<string>();
+  const unflowable = new Set<ContextKey>();
   for (const [key, usage] of usages) {
     const model = modelOf(key);
     if (model.contextObjects.size === 0) continue;
@@ -506,7 +507,7 @@ function sameValues(a: ContextValues, b: ContextValues): boolean {
 }
 
 type ProvidedContexts = {
-  keys: Set<string>;
+  keys: Set<ContextKey>;
   /** Some rendered component's `setContext` key can't be read. */
   unknown: boolean;
   values: ContextValues;
@@ -566,7 +567,7 @@ function runPass(
   context: (provided: ProvidedContexts) => ContextResolver,
   excluded: ReadonlySet<string>,
   flowContexts: boolean,
-  scriptContextReads: ReadonlySet<string>,
+  scriptContextReads: ReadonlySet<ContextKey>,
   library: Library,
 ): Pass {
   const { svelteMajor } = library;
@@ -634,7 +635,7 @@ function runPass(
               svelteMajor,
               scriptContextReads,
             )
-          : new Map<string, Value>(),
+          : new Map<ContextKey, Value>(),
     };
     for (const key of usages.keys()) {
       const model = modelOf(key);
@@ -712,6 +713,7 @@ export async function analyzeUsage(input: {
   const appContexts = new Set<string>();
   let appProvidesUnknown = false;
   let appReadsContext = false;
+  let appHoldsSymbol = false;
   let openAll = false;
   let appReadsValues = false;
   for (const module of input.modules) {
@@ -723,6 +725,7 @@ export async function analyzeUsage(input: {
     for (const key of module.providedContexts) appContexts.add(key);
     appProvidesUnknown ||= module.providesUnknownContext === true;
     appReadsContext ||= module.readsLibraryContext === true;
+    appHoldsSymbol ||= module.holdsSymbolKey === true;
     for (const site of module.sites) {
       const assumptions = assumed.get(site.component);
       if (assumptions && !site.open) {
@@ -750,7 +753,9 @@ export async function analyzeUsage(input: {
       if (
         provided.unknown ||
         unknownKeys ||
-        appContexts.has(key) ||
+        (typeof key === "string"
+          ? appContexts.has(key)
+          : appHoldsSymbol || appReadsValues) ||
         sources.scriptContexts.has(key) ||
         // A key set some way this scan can't see (a constant, a helper).
         !sources.componentContexts.has(key)

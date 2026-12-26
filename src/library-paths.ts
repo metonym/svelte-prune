@@ -155,6 +155,8 @@ function patternsOf(spec: LibrarySpec): {
   barrelImport: RegExp;
   barrelSpecifier: RegExp;
   directComponentSpecifier: RegExp;
+  /** An import of a component's module other than `import X from`. */
+  componentMembers: RegExp;
   /** Imports that are components: passing one as a prop passes an object. */
   componentSource: RegExp;
   /** An import or `require` of it in a file the lexer can't read. */
@@ -193,6 +195,9 @@ function patternsOf(spec: LibrarySpec): {
     directComponentSpecifier: new RegExp(
       `["']${component}([^"']+\\.svelte)["']`,
       "g",
+    ),
+    componentMembers: new RegExp(
+      `(?<!\\bimport\\s+[\\w$]+\\s+from\\s*)["'\`]${component}[^"'\`]+\\.svelte["'\`]`,
     ),
     /** Imports that are components: passing one as a prop passes an object. */
     componentSource: new RegExp(

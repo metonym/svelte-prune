@@ -7,6 +7,8 @@ import { extractIdentifiers } from "svelte-ast/walk";
 import { forEachNode, type Node, parseModule } from "./ast";
 import { relativeKey, resolveModule } from "./package-exports";
 
+type Program = ReturnType<typeof parseModule>;
+
 /** What a name a library module exports is, to what renders it. */
 export type Export =
   /** A component: its module key (`button/button.svelte`). */
@@ -28,11 +30,26 @@ export type Export =
 const VALUE: Export = { kind: "value" };
 export const UNKNOWN_EXPORT: Export = { kind: "unknown" };
 
+/** Where an exported name is declared, through re-exports and imports. */
+export type Declaration = {
+  /** A key in `src`. */
+  module: string;
+  /** Its name in that module. */
+  name: string;
+  program: Program;
+};
+
 export type ExportResolver = {
   /** `module` is a key in `src`. */
   exportOf(module: string, name: string): Export;
   /** `name` is `"*"` for a namespace import, `"default"` for a default one. */
   importOf(from: string, source: string, name: string): Export;
+  /** `undefined` for a default export, a namespace, or one it can't follow. */
+  declarationOf(
+    from: string,
+    source: string,
+    name: string,
+  ): Declaration | undefined;
 };
 
 /**
@@ -67,7 +84,9 @@ type ModuleInfo = {
   /** A statement the lexer couldn't read. */
   unread: boolean;
   /** Its own top-level statements, parsed when first asked. */
-  body: () => Node[] | undefined;
+  body: () => Program["body"] | undefined;
+  /** The whole module, for `analyzeScopes`. */
+  program: () => Program | undefined;
   code: string;
 };
 
@@ -384,9 +403,60 @@ export function createExportResolver(src: string): ExportResolver {
     return null;
   }
 
+  // `null` when `key` doesn't export `name`, so an `export *` beside it may;
+  // `undefined` if it can't tell.
+  function findDeclaration(
+    key: string | undefined,
+    name: string,
+    seen: Set<string>,
+  ): Declaration | null | undefined {
+    const id = `${key}\0${name}`;
+    if (key === undefined || seen.has(id)) return undefined;
+    seen.add(id);
+    const module = info(key);
+    const program = module?.program();
+    if (!module || module.unread || !program) return undefined;
+    const follow = (source: string, imported: string) =>
+      source.startsWith(".") && imported !== "*"
+        ? findDeclaration(target(key, source), imported, seen)
+        : undefined;
+    const reExport = module.reExports.get(name);
+    if (reExport) return follow(reExport.source, reExport.local);
+    if (module.namespaces.has(name)) return undefined;
+    const listed = module.exportLists.get(name);
+    if (listed !== undefined) {
+      const binding = module.imports.get(listed);
+      return binding
+        ? follow(binding.source, binding.imported)
+        : { module: key, name: listed, program };
+    }
+    if (name === "default") return undefined;
+    if (program.body.some((statement) => exportsName(statement, name))) {
+      return { module: key, name, program };
+    }
+    let found: Declaration | null = null;
+    for (const source of module.stars) {
+      const declared = follow(source, name);
+      if (declared === null) continue;
+      if (
+        declared === undefined ||
+        (found &&
+          (found.module !== declared.module || found.name !== declared.name))
+      ) {
+        return undefined;
+      }
+      found = declared;
+    }
+    return found;
+  }
+
   return {
     exportOf: (module, name) => resolve(module, name) ?? VALUE,
     importOf: imported,
+    declarationOf: (from, source, name) =>
+      source.startsWith(".") && name !== "*"
+        ? (findDeclaration(target(from, source), name, new Set()) ?? undefined)
+        : undefined,
   };
 }
 
@@ -397,6 +467,21 @@ const REGEXP_SPECIAL = /[.*+?^${}()|[\]\\]/g;
  */
 const EMPTY_EXPORT = /^export\s*\{\s*\}\s*;?$/;
 
+function exportsName(statement: Node, name: string): boolean {
+  if (statement.type !== "ExportNamedDeclaration") return false;
+  const { declaration } = statement;
+  if (declaration?.type === "VariableDeclaration") {
+    return declaration.declarations.some((declarator) =>
+      extractIdentifiers(declarator.id).some((id) => id.name === name),
+    );
+  }
+  return (
+    (declaration?.type === "FunctionDeclaration" ||
+      declaration?.type === "ClassDeclaration") &&
+    declaration.id?.name === name
+  );
+}
+
 /** Whether two exports render the same: both values, or one component. */
 function sameExport(a: Export, b: Export): boolean {
   if (a.kind === "value" || b.kind === "value") return a.kind === b.kind;
@@ -404,7 +489,7 @@ function sameExport(a: Export, b: Export): boolean {
 }
 
 function readModule(code: string, typescript: boolean): ModuleInfo {
-  let body: Node[] | undefined | null = null;
+  let program: Program | undefined | null = null;
   const module: ModuleInfo = {
     reExports: new Map(),
     namespaces: new Map(),
@@ -413,15 +498,16 @@ function readModule(code: string, typescript: boolean): ModuleInfo {
     exportLists: new Map(),
     unread: false,
     code,
-    body: () => {
-      if (body === null) {
+    body: () => module.program()?.body,
+    program: () => {
+      if (program === null) {
         try {
-          body = parseModule(code, { typescript, comments: false }).body;
+          program = parseModule(code, { typescript, comments: false });
         } catch {
-          body = undefined;
+          program = undefined;
         }
       }
-      return body;
+      return program;
     },
   };
   for (const statement of lexImportsExports(code, { exportLists: true })) {

@@ -17,6 +17,7 @@ import {
 import { forEachNode, type Node, parse, parseModule } from "./ast";
 import {
   createExportResolver,
+  type Declaration,
   type Export,
   type ExportResolver,
 } from "./exports";
@@ -52,6 +53,12 @@ export type FunctionNode = Extract<
       "FunctionDeclaration" | "FunctionExpression" | "ArrowFunctionExpression";
   }
 >;
+
+/**
+ * A symbol key is a symbol here too, so it never equals a string key
+ * (see `symbolKey`).
+ */
+export type ContextKey = string | symbol;
 
 type Helper = { model: ComponentModel; fn: FunctionNode };
 
@@ -93,19 +100,21 @@ export type ComponentModel = {
   readonly memberImports: Map<string, Export>;
   /** Imported `export const NAME = "…"` strings, for context keys. */
   readonly importedStrings: Map<string, string>;
+  /** Imported `const`s that hold a symbol, for context keys. */
+  readonly importedSymbols: Map<string, () => symbol | undefined>;
   /** Imported functions of library `.js` modules, read when first called. */
   readonly importedHelpers: Map<string, () => Helper | undefined>;
   /** Local name -> `svelte/store` export. */
   readonly storeImports: Map<string, string>;
-  readonly providedContexts: Set<string>;
+  readonly providedContexts: Set<ContextKey>;
   providesUnknownContext: boolean;
   /** Per `setContext` call: an object literal's properties, or `null`. */
-  readonly contextObjects: Map<string, Array<ContextObject | null>>;
+  readonly contextObjects: Map<ContextKey, Array<ContextObject | null>>;
   /**
    * Context properties it may write or hand on (`"*"`: all);
    * see `readContextUse`.
    */
-  readonly contextLeaks: Map<string, Set<string>>;
+  readonly contextLeaks: Map<ContextKey, Set<string>>;
   readsUnknownContext: boolean;
   /**
    * Decides whether a literal a name holds stays known (see `Shape`).
@@ -138,7 +147,7 @@ export type GuardedWrite = {
  */
 type ContextObject = {
   readonly properties: Map<string, MirroredStore | null>;
-  readonly unlessProvided: readonly string[];
+  readonly unlessProvided: readonly ContextKey[];
 };
 
 /**
@@ -229,12 +238,16 @@ function libraryResolver(src: string): ModuleImportResolver {
     if (exported.kind === "component") return { component: exported.key };
     if (exported.kind === "members") return { members: exported };
     if (name === "*") return undefined;
+    const symbol = () => {
+      const declaration = exportsUnder(src).declarationOf(from, source, name);
+      return declaration && exportedSymbolKey(declaration);
+    };
     const module = scriptModule(src, from, source);
-    if (!module) return undefined;
+    if (!module) return { symbol, helper: () => undefined };
     const string = stringExport(src, module, name);
     return string !== undefined
       ? { string }
-      : { helper: () => loadHelper(src, module, name) };
+      : { symbol, helper: () => loadHelper(src, module, name) };
   };
 }
 
@@ -342,7 +355,7 @@ type ModuleImportResolver = (
   | { component: string }
   | { members: Export }
   | { string: string }
-  | { helper: () => Helper | undefined }
+  | { symbol: () => symbol | undefined; helper: () => Helper | undefined }
   | undefined;
 
 /**
@@ -424,6 +437,7 @@ export function buildComponentModel(
     packageImports: new Map(),
     memberImports: new Map(),
     importedStrings: new Map(),
+    importedSymbols: new Map(),
     importedHelpers: new Map(),
     storeImports: new Map(),
     providedContexts: new Set(),
@@ -584,7 +598,7 @@ function readContextFlow(
       parents.set(node, parent);
     },
   });
-  const leak = (key: string, property: string) => {
+  const leak = (key: ContextKey, property: string) => {
     const leaked = model.contextLeaks.get(key) ?? new Set<string>();
     leaked.add(property);
     model.contextLeaks.set(key, leaked);
@@ -621,7 +635,7 @@ function contextObject(
   reactive: Map<Node, Guard[]>,
 ): ContextObject | null {
   let object: Node | null | undefined = node;
-  const unlessProvided: string[] = [];
+  const unlessProvided: ContextKey[] = [];
   if (node?.type === "Identifier") {
     const constant = topLevelConstant(model, node);
     if (!constant) return null;
@@ -675,7 +689,7 @@ function optionalContextCall(
   model: ComponentModel,
   call: Node,
   argument: Node,
-): string | undefined {
+): ContextKey | undefined {
   if (
     call.type !== "CallExpression" ||
     !call.arguments.some((a) => a === argument) ||
@@ -824,9 +838,9 @@ function mirroredStore(
 function readContextUse(
   model: ComponentModel,
   call: Node,
-  key: string,
+  key: ContextKey,
   parents: Map<Node, Node | null>,
-  leak: (key: string, property: string) => void,
+  leak: (key: ContextKey, property: string) => void,
 ): void {
   let value: Node = call;
   let parent = parents.get(call);
@@ -1110,6 +1124,7 @@ function readTopLevelStatement(
         } else if (resolved && "string" in resolved) {
           model.importedStrings.set(local, resolved.string);
         } else if (resolved) {
+          model.importedSymbols.set(local, resolved.symbol);
           model.importedHelpers.set(local, resolved.helper);
         }
       }
@@ -1577,11 +1592,14 @@ function topLevelBindings(scopes: Scopes): Binding[] {
   return bindings;
 }
 
-/** A string literal or imported `export const` string (`FORM_CONTEXT_KEY`). */
+/**
+ * A string literal, or a `const` holding a string or a symbol, local or
+ * imported (`FORM_CONTEXT_KEY`).
+ */
 export function contextKey(
   node: Node | undefined,
   model: ComponentModel,
-): string | undefined {
+): ContextKey | undefined {
   if (node?.type === "Literal") {
     return typeof node.value === "string" ? node.value : undefined;
   }
@@ -1590,10 +1608,80 @@ export function contextKey(
   if (!binding || !isTopLevel(binding, model)) return undefined;
   const imported = model.importedStrings.get(node.name);
   if (imported !== undefined) return imported;
+  if (binding.kind === "import") {
+    return model.importedSymbols.get(node.name)?.();
+  }
   // `const KEY = "carbon:Form"` in the same file.
-  const init = topLevelConstant(model, node)?.declarator.init;
-  return init?.type === "Literal" && typeof init.value === "string"
-    ? init.value
+  const declarator = topLevelConstant(model, node)?.declarator;
+  const init = declarator?.init;
+  if (init?.type === "Literal" && typeof init.value === "string") {
+    return init.value;
+  }
+  if (declarator?.id.type !== "Identifier") return undefined;
+  const declaration = moduleDeclaration(model.key, node.name);
+  return symbolKey(
+    init,
+    model.scopes,
+    // The instance script may reuse a name of `<script module>`'s.
+    binding.scope === model.scopes.module
+      ? declaration
+      : `${declaration}\0instance`,
+  );
+}
+
+function moduleDeclaration(module: string, name: string): string {
+  return `${module}\0${name}`;
+}
+
+// `Symbol()` takes `declaration` as its key, because two with one
+// description still differ; `Symbol.for("x")` is one key wherever
+// it's written.
+function symbolKey(
+  init: Node | null | undefined,
+  scopes: Scopes,
+  declaration: string,
+): symbol | undefined {
+  if (init?.type !== "CallExpression" || init.arguments.length > 1) {
+    return undefined;
+  }
+  const { callee } = init;
+  const [description] = init.arguments;
+  if (
+    description &&
+    !(description.type === "Literal" && typeof description.value === "string")
+  ) {
+    return undefined;
+  }
+  const isSymbol = (node: Node) =>
+    node.type === "Identifier" &&
+    node.name === "Symbol" &&
+    scopes.bindingOf(node) === null;
+  if (isSymbol(callee)) return Symbol.for(`declared:${declaration}`);
+  return description &&
+    callee.type === "MemberExpression" &&
+    !callee.computed &&
+    callee.property.type === "Identifier" &&
+    callee.property.name === "for" &&
+    isSymbol(callee.object)
+    ? Symbol.for(`registered:${String(description.value)}`)
+    : undefined;
+}
+
+const programScopes = new WeakMap<Declaration["program"], Scopes>();
+
+function exportedSymbolKey({
+  module,
+  name,
+  program,
+}: Declaration): symbol | undefined {
+  const scopes = programScopes.get(program) ?? analyzeScopes(program);
+  programScopes.set(program, scopes);
+  const binding = scopes.module.declarations.get(name);
+  const declarator = binding?.declaration;
+  return binding?.kind === "const" &&
+    declarator?.type === "VariableDeclarator" &&
+    declarator.id.type === "Identifier"
+    ? symbolKey(declarator.init, scopes, moduleDeclaration(module, name))
     : undefined;
 }
 

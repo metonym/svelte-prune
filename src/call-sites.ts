@@ -62,6 +62,12 @@ export type ModuleUsage = {
   providesUnknownContext?: boolean;
   /** It may read a library context, and so write to the stores one hands on. */
   readsLibraryContext?: boolean;
+  /**
+   * It may hold a symbol the library uses as a context key: through
+   * `Symbol.for`, or a component module's export. (`libraryValues` tells of
+   * other modules' exports.)
+   */
+  holdsSymbolKey?: boolean;
   file?: string;
   libraryImports?: LibraryImports;
   /**
@@ -202,6 +208,9 @@ function readDynamicImports(
 /** The modules `lexImportsExports` reads. */
 const SCRIPT_FILE = /\.[cm]?[jt]sx?$/;
 const IMPORT_AS = /\s+as\s+/;
+// Any use but `Symbol(…)` or a well-known symbol, since `Symbol.for` can
+// be called through an alias.
+const SYMBOL_VALUE = /\bSymbol\b(?!\s*(?:\(|\.\s*(?!for\b)\w))/;
 const SVELTE_SPECIFIER = /(["'])([^"'\n]+\.svelte)\1/g;
 
 /**
@@ -213,7 +222,10 @@ function contextUsage(
   code: string,
 ): Pick<
   ModuleUsage,
-  "providedContexts" | "providesUnknownContext" | "readsLibraryContext"
+  | "providedContexts"
+  | "providesUnknownContext"
+  | "readsLibraryContext"
+  | "holdsSymbolKey"
 > {
   const prefix = library.spec.contextKeyPrefix;
   const keys = code.includes(prefix)
@@ -231,6 +243,8 @@ function contextUsage(
       code.includes("getAllContexts") ||
       (code.includes("getContext") &&
         (code.includes(prefix) || importsScript())),
+    holdsSymbolKey:
+      SYMBOL_VALUE.test(code) || library.patterns.componentMembers.test(code),
   };
 }
 

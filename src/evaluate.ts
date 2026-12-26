@@ -11,6 +11,7 @@ import {
   ARRAY_METHODS,
   callbackBody,
   type ComponentModel,
+  type ContextKey,
   contextKey,
   DESTRUCTURING_READS,
   FUNCTION_DECLARATION,
@@ -52,7 +53,7 @@ import {
 } from "./values";
 
 /** What `getContext(key)` can return: `undefined` if nothing provides it. */
-export type ContextResolver = (key: string) => Value;
+export type ContextResolver = (key: ContextKey) => Value;
 
 export type EvalScope = {
   readonly model: ComponentModel;
