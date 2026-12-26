@@ -410,8 +410,8 @@ Put it before the Svelte plugin.
   add it only to production configs there.
 - `buildStart` reads `content`, resolving aliased `.svelte` imports
   (`$lib/Card.svelte`) with the bundler.
-  A watch rebuild where nothing in `content` changed reuses the
-  last analysis.
+  A watch rebuild where nothing in `content` or a linked library changed
+  reuses the last analysis.
 - `load` serves the rewritten components, with source maps;
   `transform` and `buildEnd` check the module graph and fail the build
   when a module the analysis didn't read imports the library

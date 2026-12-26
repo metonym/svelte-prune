@@ -300,7 +300,7 @@ export function createComponentOptimizer(
   let build = newBuild(process.cwd());
   /**
    * Watch rebuilds and SvelteKit's second build reuse it unless
-   * `content` changed.
+   * `content` or a linked library changed.
    */
   let last:
     | { hash: string; result: SpecializedComponents | { warning: string } }
@@ -365,6 +365,14 @@ export function createComponentOptimizer(
       for (const [key, file] of resolvedImports ?? []) {
         hash.update(`${key}\0${file}\0`);
       }
+      let signature: string | undefined;
+      try {
+        const libraryRoot = requirePackageDir(spec.name, root);
+        signature = await packageSignature(libraryRoot, spec.srcDir);
+        hash.update(signature);
+      } catch {
+        // Unresolved: the analysis says so.
+      }
 
       const digest = hash.digest("hex");
       if (last?.hash !== digest) {
@@ -395,13 +403,8 @@ export function createComponentOptimizer(
         // A linked library's edits change its signature; one that can't be
         // resolved is written (and warned about) every build.
         const dir = path.join(root, "node_modules", ".svelte-prune", spec.name);
-        let key: string | undefined;
-        try {
-          const libraryRoot = requirePackageDir(spec.name, root);
-          key = `${dir}\0${await packageSignature(libraryRoot, spec.srcDir)}`;
-        } catch {
-          // Unresolved: `key` stays undefined, so the library is written.
-        }
+        const key =
+          signature === undefined ? undefined : `${dir}\0${signature}`;
         if (
           written?.result !== result ||
           key === undefined ||
