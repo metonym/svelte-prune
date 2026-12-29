@@ -7,9 +7,8 @@ A component library's `Button` handles every `kind`,
 and your bundle carries all of it.
 svelte-prune reads how your app uses the library before the build,
 then hands Svelte a copy of each component rewritten for the props it
-actually receives: branches that can't run,
-the components only they render, and the CSS only they use are cut from
-the build.
+receives: branches that can't run, the components only they render,
+and the CSS only they use are cut from the build.
 
 Zero dependencies.
 Production builds in Vite, Rollup, Rolldown, webpack and Rspack,
@@ -311,7 +310,7 @@ an `:is()` list stays if any branch can match.
 Without it, every run of word characters and hyphens is a class,
 which keeps more than a namespaced library needs:
 a `startsWith("x--")` in its code would keep every `x--` class.
-A library whose classes share a prefix should pass its own:
+For a library whose classes share a prefix, pass its own:
 
 ```ts
 classTokens: {
