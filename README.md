@@ -58,7 +58,7 @@ app in its first comment
 `{#if true}` wrapper).
 
 **Branches that can't render, and the components only they render.**
-`Icon` is no longer bundled:
+The bundle leaves out `Icon`:
 
 ```diff
  <!-- <Button kind="ghost">Save</Button> <Button kind="ghost" size="sm">Cancel</Button> -->
@@ -652,7 +652,7 @@ holds what those props can be in every component that reads it:
 +<span>{label}</span>
 ```
 
-`Tooltip` is no longer bundled.
+The bundle leaves out `Tooltip`.
 A store a reader may write, or that a provider above may receive,
 keeps every value.
 
