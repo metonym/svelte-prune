@@ -848,13 +848,16 @@ export function specializeComponent(
     ): MappedText | string => {
       const content = fragmentText(rewrite, fragment);
       if (content.text.replace(EDGE_WHITESPACE, "") === "") return placeholder;
-      // Svelte 3/4 trim whitespace by block boundaries; `{@const}` and
-      // `{#snippet}` are scoped to their branch.
+      // Svelte 3/4 trim whitespace by block boundaries; `{@const}`, `{let}`,
+      // `{const}` and `{#snippet}` are scoped to their branch.
       if (
         !unwrap ||
         keep ||
         fragment?.nodes.some(
-          (child) => child.type === "ConstTag" || child.type === "SnippetBlock",
+          (child) =>
+            child.type === "ConstTag" ||
+            child.type === "DeclarationTag" ||
+            child.type === "SnippetBlock",
         )
       ) {
         return concat("{#if true}", content, "{/if}");
